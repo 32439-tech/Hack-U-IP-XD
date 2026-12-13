@@ -96,7 +96,7 @@
       font-size: 0.85rem;
       white-space: pre-wrap;
       margin-top: 6px;
-      background: rgba(255, 255, 255, 0.6);
+      background: rgba(255, 255, 255, 0.7);
       padding: 8px;
       border-radius: 6px;
     }
@@ -215,8 +215,16 @@
     const SUPABASE_REST_URL = "https://nryrqxstuhcxdnixyeax.supabase.co/rest/v1/";
     const SUPABASE_KEY = "sb_publishable_iGqFVoIrE4Gew8gz7wCEUg_WsCVv3wb";
 
-    // ชื่อตารางที่ลองเรียกตามลำดับ (รองรับทั้งชื่อภาษาไทยตามโจทย์และชื่อภาษาอังกฤษมาตรฐาน)
-    const TABLE_CANDIDATES = ["การสำรวจ", "surveys", "survey"];
+    // เพิ่มหรือแก้ไขชื่อตารางจริงใน Supabase ได้ที่นี่
+    const TABLE_CANDIDATES = [
+      "surveys",
+      "การสำรวจ",
+      "survey_data",
+      "survey_items",
+      "places",
+      "locations",
+      "survey"
+    ];
 
     const tableBody = document.getElementById("table-body");
     const rowCount = document.getElementById("row-count");
@@ -246,6 +254,27 @@
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#039;");
+    }
+
+    async function getAvailableTables() {
+      try {
+        const res = await fetch(SUPABASE_REST_URL, {
+          method: "GET",
+          headers: {
+            "apikey": SUPABASE_KEY,
+            "Authorization": `Bearer ${SUPABASE_KEY}`,
+            "Accept": "application/openapi+json, application/json"
+          }
+        });
+        if (!res.ok) return [];
+        const spec = await res.json();
+        if (!spec || !spec.paths) return [];
+        return Object.keys(spec.paths)
+          .map(p => p.replace(/^\//, ""))
+          .filter(name => name && !name.startsWith("rpc/"));
+      } catch (_) {
+        return [];
+      }
     }
 
     async function fetchTable(tableName) {
@@ -279,29 +308,49 @@
       tableBody.innerHTML = `<tr><td colspan="4" class="empty-state">กำลังดึงข้อมูล...</td></tr>`;
 
       let lastError = null;
+      const tried = new Set();
 
       for (const tableName of TABLE_CANDIDATES) {
+        tried.add(tableName);
         try {
           const rows = await fetchTable(tableName);
           renderTable(rows);
           return;
         } catch (err) {
           lastError = err;
-          // ถ้าไม่ใช่ error 404 (ไม่พบตาราง) ให้หยุดลองชื่อถัดไปแล้วแสดง error ทันที
           if (err.status && err.status !== 404) {
             break;
           }
         }
       }
 
+      // หากยังไม่เจอตาราง ให้ตรวจรายการ table/view ที่เปิดใช้งานบน REST API เพื่อช่วยระบุชื่อตารางจริง
+      const discoveredTables = await getAvailableTables();
+      for (const tableName of discoveredTables) {
+        if (tried.has(tableName)) continue;
+        tried.add(tableName);
+        try {
+          const rows = await fetchTable(tableName);
+          renderTable(rows);
+          return;
+        } catch (err) {
+          // ข้ามตารางอื่นที่ไม่มีคอลัมน์เหล่านี้หรือติดสิทธิ์
+          if (!lastError) lastError = err;
+        }
+      }
+
       tableBody.innerHTML = `<tr><td colspan="4" class="empty-state">ไม่สามารถแสดงข้อมูลได้</td></tr>`;
+      const availableNote = discoveredTables.length > 0
+        ? `\nตาราง/View ที่พบใน schema ปัจจุบัน: ${discoveredTables.join(", ")}`
+        : "\nไม่พบตารางที่เข้าถึงได้ใน schema 'public' (ตรวจสอบว่าสร้างตารางแล้วหรือยัง หรือตรวจสิทธิ์ RLS Policy)";
+
       if (lastError) {
         showError(
-          `ไม่สามารถดึงข้อมูลจากตาราง "${lastError.tableName}" ได้ (${lastError.message})`,
-          lastError.body || "ตรวจสอบชื่อตาราง, URL โปรเจกต์, API Key หรือสิทธิ์ RLS Policy ใน Supabase"
+          `ไม่สามารถดึงข้อมูลได้ (${lastError.message})`,
+          `${lastError.body || ""}${availableNote}`.trim()
         );
       } else {
-        showError("เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุในการเชื่อมต่อ");
+        showError("เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุในการเชื่อมต่อ", availableNote.trim());
       }
     }
 
